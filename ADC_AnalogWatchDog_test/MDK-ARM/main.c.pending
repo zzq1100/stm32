@@ -1,0 +1,269 @@
+/* USER CODE BEGIN Header */
+/**
+  ******************************************************************************
+  * @file           : main.c
+  * @brief          : Main program body
+  ******************************************************************************
+  * @attention
+  *
+  * Copyright (c) 2026 STMicroelectronics.
+  * All rights reserved.
+  *
+  * This software is licensed under terms that can be found in the LICENSE file
+  * in the root directory of this software component.
+  * If no LICENSE file comes with this software, it is provided AS-IS.
+  *
+  ******************************************************************************
+  */
+/* USER CODE END Header */
+/* Includes ------------------------------------------------------------------*/
+#include "main.h"
+#include "adc.h"
+#include "usart.h"
+#include "gpio.h"
+
+/* Private includes ----------------------------------------------------------*/
+/* USER CODE BEGIN Includes */
+#include "BSP_Usart_Redir.h"
+#include <stdbool.h>
+/* USER CODE END Includes */
+
+/* Private typedef -----------------------------------------------------------*/
+/* USER CODE BEGIN PTD */
+
+/* USER CODE END PTD */
+
+/* Private define ------------------------------------------------------------*/
+/* USER CODE BEGIN PD */
+/* 参考电压使用标称值，需要准确电压时请替换为实测值。 */
+#define ADC_REFERENCE_VOLTAGE_V  3.3f
+#define ADC_FULL_SCALE_CODE      4095.0f
+#define ADC_SAMPLE_PERIOD_MS     10U
+#define ADC_LOG_PERIOD_MS        1000U
+#define ADC_POLL_TIMEOUT_MS      10U
+
+/* USER CODE END PD */
+
+/* Private macro -------------------------------------------------------------*/
+/* USER CODE BEGIN PM */
+
+/* USER CODE END PM */
+
+/* Private variables ---------------------------------------------------------*/
+
+/* USER CODE BEGIN PV */
+/* 中断和主循环共享，禁止缓存标志。 */
+static volatile bool g_awd_flag = false;
+/* USER CODE END PV */
+
+/* Private function prototypes -----------------------------------------------*/
+void SystemClock_Config(void);
+/* USER CODE BEGIN PFP */
+float ADC_Code_To_Voltage(uint16_t adc_code);
+/* USER CODE END PFP */
+
+/* Private user code ---------------------------------------------------------*/
+/* USER CODE BEGIN 0 */
+
+/* USER CODE END 0 */
+
+/**
+  * @brief  The application entry point.
+  * @retval int
+  */
+int main(void)
+{
+
+  /* USER CODE BEGIN 1 */
+  uint32_t last_sample_tick;
+  uint32_t last_log_tick;
+  bool awd_since_log = false;
+
+  /* USER CODE END 1 */
+
+  /* MCU Configuration--------------------------------------------------------*/
+
+  /* Reset of all peripherals, Initializes the Flash interface and the Systick. */
+  HAL_Init();
+
+  /* USER CODE BEGIN Init */
+
+  /* USER CODE END Init */
+
+  /* Configure the system clock */
+  SystemClock_Config();
+
+  /* USER CODE BEGIN SysInit */
+
+  /* USER CODE END SysInit */
+
+  /* Initialize all configured peripherals */
+  MX_GPIO_Init();
+  MX_ADC3_Init();
+  MX_USART1_UART_Init();
+  /* USER CODE BEGIN 2 */
+  BSP_Usart_Init(&huart1);
+  /* 首次转换前完成校准；失败时不继续使用测量结果。 */
+  if (HAL_ADCEx_Calibration_Start(&hadc3) != HAL_OK)
+  {
+    printf("ADC calibration failed!\r\n");
+    Error_Handler();
+  }
+  /* 使用无符号时间差处理 tick 回绕，首次采样和打印立即执行。 */
+  last_sample_tick = HAL_GetTick() - ADC_SAMPLE_PERIOD_MS;
+  last_log_tick = HAL_GetTick() - ADC_LOG_PERIOD_MS;
+  /* USER CODE END 2 */
+
+  /* Infinite loop */
+  /* USER CODE BEGIN WHILE */
+  while (1)
+  {
+    uint32_t now = HAL_GetTick();
+    if ((uint32_t)(now - last_sample_tick) < ADC_SAMPLE_PERIOD_MS)
+    {
+      HAL_Delay(1);
+      continue;
+    }
+    last_sample_tick = now;
+
+    if (HAL_ADC_Start(&hadc3) != HAL_OK)
+    {
+      printf("ADC start failed!\r\n");
+      Error_Handler();
+    }
+    if (HAL_ADC_PollForConversion(&hadc3, ADC_POLL_TIMEOUT_MS) != HAL_OK)
+    {
+      /* 出错后停止 ADC，禁止把旧结果当成此次有效数据。 */
+      HAL_StatusTypeDef stop_status = HAL_ADC_Stop(&hadc3);
+      printf("ADC conversion failed; stop status: %u\r\n",
+             (unsigned int)stop_status);
+      Error_Handler();
+    }
+
+    uint16_t value = (uint16_t)HAL_ADC_GetValue(&hadc3);
+    if (HAL_ADC_Stop(&hadc3) != HAL_OK)
+    {
+      printf("ADC stop failed!\r\n");
+      Error_Handler();
+    }
+
+    /* 原子地读取并清除标志，恢复原中断状态；临界区内不打印。 */
+    uint32_t saved_primask = __get_PRIMASK();
+    __disable_irq();
+    bool awd_triggered = g_awd_flag;
+    g_awd_flag = false;
+    __set_PRIMASK(saved_primask);
+    awd_since_log = awd_since_log || awd_triggered;
+
+    /* 保留打印间隔内的越界记录，即使输入已恢复也会报告。 */
+    now = HAL_GetTick();
+    if ((uint32_t)(now - last_log_tick) >= ADC_LOG_PERIOD_MS)
+    {
+      last_log_tick = now;
+      printf("ADC Value: %u, Voltage: %.2f V\r\n",
+             (unsigned int)value, (double)ADC_Code_To_Voltage(value));
+      if (awd_since_log)
+      {
+        printf("Analog Watchdog triggered since last report!\r\n");
+        awd_since_log = false;
+      }
+    }
+    /* USER CODE END WHILE */
+
+    /* USER CODE BEGIN 3 */
+  }
+  /* USER CODE END 3 */
+}
+
+/**
+  * @brief System Clock Configuration
+  * @retval None
+  */
+void SystemClock_Config(void)
+{
+  RCC_OscInitTypeDef RCC_OscInitStruct = {0};
+  RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
+  RCC_PeriphCLKInitTypeDef PeriphClkInit = {0};
+
+  /** Initializes the RCC Oscillators according to the specified parameters
+  * in the RCC_OscInitTypeDef structure.
+  */
+  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSE;
+  RCC_OscInitStruct.HSEState = RCC_HSE_ON;
+  RCC_OscInitStruct.HSEPredivValue = RCC_HSE_PREDIV_DIV1;
+  RCC_OscInitStruct.HSIState = RCC_HSI_ON;
+  RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
+  RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;
+  RCC_OscInitStruct.PLL.PLLMUL = RCC_PLL_MUL9;
+  if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  /** Initializes the CPU, AHB and APB buses clocks
+  */
+  RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK|RCC_CLOCKTYPE_SYSCLK
+                              |RCC_CLOCKTYPE_PCLK1|RCC_CLOCKTYPE_PCLK2;
+  RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
+  RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
+  RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV2;
+  RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;
+
+  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_2) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  PeriphClkInit.PeriphClockSelection = RCC_PERIPHCLK_ADC;
+  PeriphClkInit.AdcClockSelection = RCC_ADCPCLK2_DIV6;
+  if (HAL_RCCEx_PeriphCLKConfig(&PeriphClkInit) != HAL_OK)
+  {
+    Error_Handler();
+  }
+}
+
+/* USER CODE BEGIN 4 */
+void HAL_ADC_LevelOutOfWindowCallback(ADC_HandleTypeDef* hadc)
+{
+  /* 只记录 ADC3 的事件，避免在中断内执行阻塞串口输出。 */
+  if (hadc->Instance == ADC3)
+  {
+    g_awd_flag = true;
+  }
+}
+
+float ADC_Code_To_Voltage(uint16_t adc_code)
+{
+  return (float)adc_code * ADC_REFERENCE_VOLTAGE_V / ADC_FULL_SCALE_CODE;
+}
+/* USER CODE END 4 */
+
+/**
+  * @brief  This function is executed in case of error occurrence.
+  * @retval None
+  */
+void Error_Handler(void)
+{
+  /* USER CODE BEGIN Error_Handler_Debug */
+  /* User can add his own implementation to report the HAL error return state */
+  __disable_irq();
+  while (1)
+  {
+  }
+  /* USER CODE END Error_Handler_Debug */
+}
+#ifdef USE_FULL_ASSERT
+/**
+  * @brief  Reports the name of the source file and the source line number
+  *         where the assert_param error has occurred.
+  * @param  file: pointer to the source file name
+  * @param  line: assert_param error line source number
+  * @retval None
+  */
+void assert_failed(uint8_t *file, uint32_t line)
+{
+  /* USER CODE BEGIN 6 */
+  /* User can add his own implementation to report the file name and line number,
+     ex: printf("Wrong parameters value: file %s on line %d\r\n", file, line) */
+  /* USER CODE END 6 */
+}
+#endif /* USE_FULL_ASSERT */
