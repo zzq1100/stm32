@@ -93,6 +93,7 @@ int main(void)
   HAL_DAC_Start(&hdac, DAC_CHANNEL_1);
   // 2.设置DAC通道1的输出电压值为4095（对应电压为Vout = (4095/4095)*Vref = 3.3V，假设Vref=3.3V）
   HAL_DAC_SetValue(&hdac, DAC_CHANNEL_1, DAC_ALIGN_12B_R, 4095);
+  //
   /* USER CODE END 2 */
 
   /* Infinite loop */
