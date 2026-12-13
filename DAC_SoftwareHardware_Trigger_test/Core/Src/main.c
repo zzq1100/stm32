@@ -19,12 +19,13 @@
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
 #include "dac.h"
+#include "tim.h"
 #include "usart.h"
 #include "gpio.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-
+#include <stdbool.h> // Include stdbool.h for boolean type
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -45,7 +46,7 @@
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
-
+volatile bool is_tim_interrupt_done = false; // Flag to indicate TIM2 interrupt
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -90,10 +91,12 @@ int main(void)
   MX_GPIO_Init();
   MX_DAC_Init();
   MX_USART1_UART_Init();
+  MX_TIM2_Init();
   /* USER CODE BEGIN 2 */
+  HAL_TIM_Base_Start_IT(&htim2); // Start TIM2 with interrupt
   uint32_t data = 4095; // Maximum value for 12-bit DAC
   HAL_DAC_Start(&hdac, DAC_CHANNEL_1);
-  HAL_DAC_SetValue(&hdac, DAC_CHANNEL_1, DAC_ALIGN_12B_R, data); // Set DAC output to mid-scale (assuming 12-bit resolution)
+  //HAL_DAC_SetValue(&hdac, DAC_CHANNEL_1, DAC_ALIGN_12B_R, data); // Set DAC output to mid-scale (assuming 12-bit resolution)
 
   /* USER CODE END 2 */
 
@@ -101,9 +104,17 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-    HAL_DAC_Start(&hdac, DAC_CHANNEL_1);
-    HAL_DAC_SetValue(&hdac, DAC_CHANNEL_1, DAC_ALIGN_12B_R, data); // Set DAC output to mid-scale (assuming 12-bit resolution)
-
+    //AL_DAC_Start(&hdac, DAC_CHANNEL_1);
+    //HAL_DAC_SetValue(&hdac, DAC_CHANNEL_1, DAC_ALIGN_12B_R, data); // Set DAC output to mid-scale (assuming 12-bit resolution)
+    if (is_tim_interrupt_done)
+    {
+      // Handle TIM2 interrupt
+      is_tim_interrupt_done = false; // Reset the flag
+      // Update DAC output value here
+      //static uint32_t dacValue = 0;
+      //dacValue = (dacValue + 100) % 4096; // Increment DAC value and wrap around at 4096 (12-bit resolution)
+      HAL_DAC_SetValue(&hdac, DAC_CHANNEL_1, DAC_ALIGN_12B_R, data);
+    }
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
@@ -151,6 +162,15 @@ void SystemClock_Config(void)
 }
 
 /* USER CODE BEGIN 4 */
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+{
+  // Handle TIM2 interrupt
+  if (htim->Instance == TIM2)
+  {
+    // Update DAC output value here
+    is_tim_interrupt_done = true; // Set the flag to indicate interrupt completion
+  }
+}
 
 /* USER CODE END 4 */
 
